@@ -3,21 +3,28 @@ import type {
   ActivityEntry,
   AttendanceRecord,
   BadgeAward,
+  CertificateEvent,
+  CertificateRecord,
   CustomBadge,
+  CustomDutyType,
   DutySession,
   Grouping,
+  GroupingChange,
   Member,
   PortalData,
   RankEntry,
+  TransferRecord,
   UserProfile,
 } from '../lib/types'
 import type { AuthApi, DataProvider } from './provider'
 
 /**
  * Production backend: Supabase (Postgres + Auth + RLS).
- * Schema and policies live in supabase/migrations/0001_init.sql.
- * RLS scopes every query server-side, so no unit filtering is needed here —
- * a unit leader's SELECT simply returns only their unit's rows.
+ * Schema lives in supabase/migrations/ (0001 base, 0002 enhancement).
+ * RLS scopes every query server-side — a unit leader's SELECT only ever
+ * returns their unit's rows; admins get cross-unit operational access;
+ * user management, permanent deletes and the operational reset are
+ * enforced as super-admin-only in policies and RPCs.
  */
 
 let client: SupabaseClient | null = null
@@ -36,7 +43,13 @@ export const supabaseConfigured = (): boolean =>
 
 /* ---------- row mapping ---------- */
 
-const memberFromRow = (r: any, ranks: RankEntry[], badges: BadgeAward[]): Member => ({
+const memberFromRow = (
+  r: any,
+  ranks: RankEntry[],
+  badges: BadgeAward[],
+  groupingHistory: GroupingChange[],
+  transferHistory: TransferRecord[],
+): Member => ({
   id: r.id,
   grId: r.gr_id,
   fullName: r.full_name,
@@ -48,6 +61,7 @@ const memberFromRow = (r: any, ranks: RankEntry[], badges: BadgeAward[]): Member
   phone: r.phone ?? '',
   guardianPhone: r.guardian_phone ?? '',
   address: r.address ?? '',
+  email: r.email ?? '',
   religion: r.religion ?? '',
   school: r.school ?? '',
   unitId: r.unit_id,
@@ -55,9 +69,16 @@ const memberFromRow = (r: any, ranks: RankEntry[], badges: BadgeAward[]): Member
   status: r.status,
   memberSince: r.member_since ?? '',
   photoDataUrl: r.photo_data_url ?? undefined,
-  document: r.doc_name ? { name: r.doc_name, type: r.doc_type ?? '', dataUrl: r.doc_data_url ?? undefined } : undefined,
+  document: r.doc_name
+    ? { name: r.doc_name, type: r.doc_type ?? '', dataUrl: r.doc_data_url ?? undefined }
+    : undefined,
   rankHistory: ranks,
   badges,
+  groupingHistory,
+  transferHistory,
+  archivedAt: r.archived_at,
+  archivedBy: r.archived_by,
+  archiveReason: r.archive_reason,
   createdAt: r.created_at,
 })
 
@@ -72,6 +93,7 @@ const memberToRow = (m: Member) => ({
   phone: m.phone,
   guardian_phone: m.guardianPhone,
   address: m.address,
+  email: m.email,
   religion: m.religion ?? '',
   school: m.school ?? '',
   unit_id: m.unitId,
@@ -82,6 +104,9 @@ const memberToRow = (m: Member) => ({
   doc_name: m.document?.name ?? null,
   doc_type: m.document?.type ?? null,
   doc_data_url: m.document?.dataUrl ?? null,
+  archived_at: m.archivedAt ?? null,
+  archived_by: m.archivedBy ?? null,
+  archive_reason: m.archiveReason ?? null,
 })
 
 const profileFromRow = (r: any): UserProfile => ({
@@ -98,6 +123,10 @@ const profileFromRow = (r: any): UserProfile => ({
   status: r.status ?? 'pending',
   joinedDate: r.joined_date ?? '',
   authProvider: r.auth_provider ?? 'password',
+  isPrimary: r.is_primary ?? false,
+  document: r.doc_name
+    ? { name: r.doc_name, type: r.doc_type ?? '', dataUrl: r.doc_data_url ?? undefined }
+    : undefined,
   createdAt: r.created_at,
 })
 
@@ -115,6 +144,9 @@ const profileToRow = (u: UserProfile) => ({
   status: u.status,
   joined_date: u.joinedDate || null,
   auth_provider: u.authProvider,
+  doc_name: u.document?.name ?? null,
+  doc_type: u.document?.type ?? null,
+  doc_data_url: u.document?.dataUrl ?? null,
 })
 
 function fail(error: { message: string } | null): void {
@@ -128,75 +160,89 @@ export class SupabaseProvider implements DataProvider {
   }
 
   async load(): Promise<PortalData> {
-    const [members, ranks, badges, groupings, sessions, attendance, activity, users, custom] =
-      await Promise.all([
-        this.db.from('members').select('*').order('created_at'),
-        this.db.from('rank_history').select('*').order('effective_date'),
-        this.db.from('badge_awards').select('*').order('awarded_date'),
-        this.db.from('groupings').select('*').order('name'),
-        this.db.from('duty_sessions').select('*').order('duty_date', { ascending: false }),
-        this.db.from('attendance').select('*'),
-        this.db.from('activity_log').select('*').order('at', { ascending: false }).limit(500),
-        this.db.from('profiles').select('*'),
-        this.db.from('custom_badges').select('*'),
-      ])
-    for (const r of [members, ranks, badges, groupings, sessions, attendance, activity, users, custom])
+    const [
+      members, ranks, badges, groupings, sessions, attendance, activity, users,
+      custom, customDuty, groupingHist, transfers, certEvents, certRecords,
+    ] = await Promise.all([
+      this.db.from('members').select('*').order('created_at'),
+      this.db.from('rank_history').select('*').order('effective_date'),
+      this.db.from('badge_awards').select('*').order('awarded_date'),
+      this.db.from('groupings').select('*').order('name'),
+      this.db.from('duty_sessions').select('*').order('duty_date', { ascending: false }),
+      this.db.from('attendance').select('*'),
+      this.db.from('activity_log').select('*').order('at', { ascending: false }).limit(500),
+      this.db.from('profiles').select('*'),
+      this.db.from('custom_badges').select('*'),
+      this.db.from('custom_duty_types').select('*'),
+      this.db.from('grouping_history').select('*').order('effective_date'),
+      this.db.from('transfer_history').select('*').order('effective_date'),
+      this.db.from('certificate_events').select('*').order('event_date', { ascending: false }),
+      this.db.from('certificates').select('*').order('generated_at', { ascending: false }),
+    ])
+    for (const r of [members, ranks, badges, groupings, sessions, attendance, activity, users,
+      custom, customDuty, groupingHist, transfers, certEvents, certRecords])
       fail(r.error)
 
-    const ranksBy = new Map<string, RankEntry[]>()
-    for (const r of ranks.data ?? []) {
-      const list = ranksBy.get(r.member_id) ?? []
-      list.push({ id: r.id, rank: r.rank, date: r.effective_date, note: r.note ?? undefined })
-      ranksBy.set(r.member_id, list)
+    const groupBy = <T,>(rows: any[], map: (r: any) => T): Map<string, T[]> => {
+      const out = new Map<string, T[]>()
+      for (const r of rows) {
+        const list = out.get(r.member_id) ?? []
+        list.push(map(r))
+        out.set(r.member_id, list)
+      }
+      return out
     }
-    const badgesBy = new Map<string, BadgeAward[]>()
-    for (const b of badges.data ?? []) {
-      const list = badgesBy.get(b.member_id) ?? []
-      list.push({ id: b.id, badge: b.badge, year: b.year, date: b.awarded_date })
-      badgesBy.set(b.member_id, list)
-    }
+
+    const ranksBy = groupBy<RankEntry>(ranks.data ?? [], (r) => ({
+      id: r.id, rank: r.rank, date: r.effective_date, unitId: r.unit_id ?? undefined,
+      prevRank: r.prev_rank ?? undefined, actorName: r.actor_name ?? undefined, note: r.note ?? undefined,
+    }))
+    const badgesBy = groupBy<BadgeAward>(badges.data ?? [], (b) => ({
+      id: b.id, badge: b.badge, year: b.year, date: b.awarded_date, category: b.category ?? undefined,
+    }))
+    const ghBy = groupBy<GroupingChange>(groupingHist.data ?? [], (g) => ({
+      id: g.id, fromGrouping: g.from_grouping ?? '', toGrouping: g.to_grouping ?? '',
+      unitId: g.unit_id, date: g.effective_date, actorName: g.actor_name ?? '', note: g.note ?? undefined,
+    }))
+    const trBy = groupBy<TransferRecord>(transfers.data ?? [], (t) => ({
+      id: t.id, fromUnit: t.from_unit, toUnit: t.to_unit, date: t.effective_date,
+      actorName: t.actor_name ?? '', fromRank: t.from_rank ?? '', toRank: t.to_rank ?? '', note: t.note ?? undefined,
+    }))
 
     return {
       members: (members.data ?? []).map((r) =>
-        memberFromRow(r, ranksBy.get(r.id) ?? [], badgesBy.get(r.id) ?? []),
+        memberFromRow(r, ranksBy.get(r.id) ?? [], badgesBy.get(r.id) ?? [],
+          ghBy.get(r.id) ?? [], trBy.get(r.id) ?? []),
       ),
       groupings: (groupings.data ?? []).map((r) => ({
-        id: r.id,
-        unitId: r.unit_id,
-        name: r.name,
-        leaderMemberId: r.leader_member_id,
-        createdAt: r.created_at,
+        id: r.id, unitId: r.unit_id, name: r.name, leaderMemberId: r.leader_member_id,
+        archivedAt: r.archived_at, archivedBy: r.archived_by, createdAt: r.created_at,
       })),
       sessions: (sessions.data ?? []).map((r) => ({
-        id: r.id,
-        unitId: r.unit_id,
-        dutyType: r.duty_type,
-        date: r.duty_date,
-        time: r.duty_time ?? '17:00',
-        status: r.status,
-        createdAt: r.created_at,
+        id: r.id, unitId: r.unit_id, dutyType: r.duty_type, date: r.duty_date,
+        time: r.duty_time ?? '17:00', status: r.status, createdAt: r.created_at,
       })),
       attendance: (attendance.data ?? []).map((r) => ({
-        sessionId: r.session_id,
-        memberId: r.member_id,
-        status: r.status,
+        sessionId: r.session_id, memberId: r.member_id, status: r.status,
       })),
       activity: (activity.data ?? []).map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        action: r.action,
-        actorName: r.actor_name,
-        target: r.target,
-        unitId: r.unit_id,
-        details: r.details ?? '',
-        timestamp: r.at,
+        id: r.id, kind: r.kind, action: r.action, actorName: r.actor_name,
+        target: r.target, unitId: r.unit_id, details: r.details ?? '', timestamp: r.at,
       })),
       users: (users.data ?? []).map(profileFromRow),
       customBadges: (custom.data ?? []).map((r) => ({
-        id: r.id,
-        unitId: r.unit_id,
-        name: r.name,
-        createdAt: r.created_at,
+        id: r.id, unitId: r.unit_id, name: r.name, category: r.category ?? undefined, createdAt: r.created_at,
+      })),
+      customDutyTypes: (customDuty.data ?? []).map((r) => ({
+        id: r.id, name: r.name, createdBy: r.created_by ?? '', createdAt: r.created_at,
+      })),
+      certEvents: (certEvents.data ?? []).map((r) => ({
+        id: r.id, name: r.name, date: r.event_date, unitId: r.unit_id,
+        createdBy: r.created_by ?? '', createdAt: r.created_at,
+      })),
+      certRecords: (certRecords.data ?? []).map((r) => ({
+        id: r.id, eventId: r.event_id, memberId: r.member_id, memberName: r.member_name ?? '',
+        generatedBy: r.generated_by ?? '', generatedAt: r.generated_at,
       })),
       grCounter: {},
     }
@@ -207,7 +253,7 @@ export class SupabaseProvider implements DataProvider {
     delete row.id // let Postgres assign UUID + GR ID trigger
     const { data, error } = await this.db.from('members').insert(row).select('*').single()
     fail(error)
-    return memberFromRow(data, [], [])
+    return memberFromRow(data, [], [], [], [])
   }
 
   async updateMember(m: Member): Promise<void> {
@@ -220,7 +266,10 @@ export class SupabaseProvider implements DataProvider {
   }
 
   async saveGrouping(g: Grouping, isNew: boolean): Promise<void> {
-    const row = { unit_id: g.unitId, name: g.name, leader_member_id: g.leaderMemberId }
+    const row = {
+      unit_id: g.unitId, name: g.name, leader_member_id: g.leaderMemberId,
+      archived_at: g.archivedAt ?? null, archived_by: g.archivedBy ?? null,
+    }
     if (isNew) fail((await this.db.from('groupings').insert(row)).error)
     else fail((await this.db.from('groupings').update(row).eq('id', g.id)).error)
   }
@@ -231,11 +280,8 @@ export class SupabaseProvider implements DataProvider {
 
   async saveSession(s: DutySession, isNew: boolean): Promise<void> {
     const row = {
-      unit_id: s.unitId,
-      duty_type: s.dutyType,
-      duty_date: s.date,
-      duty_time: s.time,
-      status: s.status,
+      unit_id: s.unitId, duty_type: s.dutyType, duty_date: s.date,
+      duty_time: s.time, status: s.status,
     }
     if (isNew) fail((await this.db.from('duty_sessions').insert(row)).error)
     else fail((await this.db.from('duty_sessions').update(row).eq('id', s.id)).error)
@@ -273,6 +319,9 @@ export class SupabaseProvider implements DataProvider {
           member_id: memberId,
           rank: entry.rank,
           effective_date: entry.date,
+          unit_id: entry.unitId ?? null,
+          prev_rank: entry.prevRank ?? null,
+          actor_name: entry.actorName ?? null,
           note: entry.note ?? null,
         })
       ).error,
@@ -284,19 +333,38 @@ export class SupabaseProvider implements DataProvider {
       (
         await this.db.from('badge_awards').insert(
           awards.map((a) => ({
-            member_id: memberId,
-            badge: a.badge,
-            year: a.year,
-            awarded_date: a.date,
+            member_id: memberId, badge: a.badge, year: a.year,
+            awarded_date: a.date, category: a.category ?? null,
           })),
         )
       ).error,
     )
   }
 
+  async addGroupingChange(memberId: string, c: GroupingChange): Promise<void> {
+    fail(
+      (
+        await this.db.from('grouping_history').insert({
+          member_id: memberId, from_grouping: c.fromGrouping, to_grouping: c.toGrouping,
+          unit_id: c.unitId, effective_date: c.date, actor_name: c.actorName, note: c.note ?? null,
+        })
+      ).error,
+    )
+  }
+
+  async addTransfer(memberId: string, t: TransferRecord): Promise<void> {
+    fail(
+      (
+        await this.db.from('transfer_history').insert({
+          member_id: memberId, from_unit: t.fromUnit, to_unit: t.toUnit,
+          effective_date: t.date, actor_name: t.actorName,
+          from_rank: t.fromRank, to_rank: t.toRank, note: t.note ?? null,
+        })
+      ).error,
+    )
+  }
+
   async saveUser(u: UserProfile, isNew: boolean): Promise<void> {
-    // New leaders are pre-invited: a profiles row keyed by email is created and
-    // linked automatically when they first sign in (see SQL trigger).
     if (isNew) {
       const row: any = profileToRow(u)
       delete row.id
@@ -311,7 +379,48 @@ export class SupabaseProvider implements DataProvider {
   }
 
   async addCustomBadge(b: CustomBadge): Promise<void> {
-    fail((await this.db.from('custom_badges').insert({ unit_id: b.unitId, name: b.name })).error)
+    fail(
+      (
+        await this.db.from('custom_badges').insert({
+          unit_id: b.unitId, name: b.name, category: b.category ?? null,
+        })
+      ).error,
+    )
+  }
+
+  async addCustomDutyType(t: CustomDutyType): Promise<void> {
+    fail((await this.db.from('custom_duty_types').insert({ name: t.name, created_by: t.createdBy })).error)
+  }
+
+  async saveCertEvent(e: CertificateEvent, isNew: boolean): Promise<void> {
+    const row = { name: e.name, event_date: e.date, unit_id: e.unitId, created_by: e.createdBy }
+    if (isNew) fail((await this.db.from('certificate_events').insert(row)).error)
+    else fail((await this.db.from('certificate_events').update(row).eq('id', e.id)).error)
+  }
+
+  async deleteCertEvent(id: string): Promise<void> {
+    fail((await this.db.from('certificate_events').delete().eq('id', id)).error)
+  }
+
+  async addCertRecords(records: CertificateRecord[]): Promise<void> {
+    fail(
+      (
+        await this.db.from('certificates').insert(
+          records.map((r) => ({
+            event_id: r.eventId, member_id: r.memberId,
+            member_name: r.memberName, generated_by: r.generatedBy,
+          })),
+        )
+      ).error,
+    )
+  }
+
+  async resetOperationalData(confirmationPhrase: string): Promise<void> {
+    // SECURITY DEFINER RPC: verifies primary-super-admin + phrase server-side.
+    const { error } = await this.db.rpc('reset_operational_data', {
+      confirmation: confirmationPhrase,
+    })
+    fail(error)
   }
 
   async logActivity(entry: ActivityEntry): Promise<void> {
@@ -352,7 +461,7 @@ export class SupabaseAuth implements AuthApi {
         fullName: data.user.user_metadata?.full_name ?? data.user.email ?? '',
         fatherName: '', cnic: '', dob: '', phone: '', address: '',
         role: 'pending', unitId: null, status: 'pending', joinedDate: '',
-        authProvider: 'google', createdAt: new Date().toISOString(),
+        authProvider: 'password', createdAt: new Date().toISOString(),
       }
     }
     return profileFromRow(profile)
@@ -388,4 +497,21 @@ export class SupabaseAuth implements AuthApi {
     })
     if (error) throw new Error(error.message)
   }
+}
+
+/**
+ * Sends a 6-digit email OTP to the signed-in Super Admin for re-authentication
+ * before the protected operational reset (spec §3).
+ */
+export async function sendReauthOtp(email: string): Promise<void> {
+  const { error } = await getSupabase().auth.signInWithOtp({
+    email,
+    options: { shouldCreateUser: false },
+  })
+  if (error) throw new Error(error.message)
+}
+
+export async function verifyReauthOtp(email: string, token: string): Promise<void> {
+  const { error } = await getSupabase().auth.verifyOtp({ email, token, type: 'email' })
+  if (error) throw new Error(error.message)
 }

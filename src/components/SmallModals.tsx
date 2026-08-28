@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ASSIGNABLE_ROLES, ROLE_META, roleLabel, roleUnit, UNITS, unitById } from '../lib/constants'
-import type { DutySession, Grouping, Role, UnitId, UserProfile } from '../lib/types'
+import type { DutySession, Grouping, MemberDocument, Role, UnitId, UserProfile } from '../lib/types'
 import { DUTY_TYPES } from '../lib/types'
 import { todayIso, uid } from '../lib/util'
 import { useApp } from '../state/AppContext'
-import { Modal } from './ui'
+import { DocumentDrop, Modal } from './ui'
 
 /* ------------------------------ Grouping modal ------------------------------ */
 
@@ -135,12 +135,36 @@ export function DutyModal({
   onClose: () => void
   existing?: DutySession | null
 }) {
-  const { scopeUnit, saveSession } = useApp()
-  const [dutyType, setDutyType] = useState<(typeof DUTY_TYPES)[number]>('Weekly Meeting')
+  const { data, scopeUnit, saveSession, addCustomDutyType, toast } = useApp()
+  const [dutyType, setDutyType] = useState<string>('Weekly Meeting')
   const [unitId, setUnitId] = useState<UnitId>(scopeUnit ?? 'boy')
   const [date, setDate] = useState(todayIso())
   const [time, setTime] = useState('17:30')
   const [busy, setBusy] = useState(false)
+  const [addingType, setAddingType] = useState(false)
+  const [newType, setNewType] = useState('')
+
+  const allDutyTypes = useMemo(() => {
+    const custom = data.customDutyTypes.map((t) => t.name)
+    return [...DUTY_TYPES, ...custom.filter((c) => !DUTY_TYPES.includes(c as any))]
+  }, [data.customDutyTypes])
+
+  const saveNewType = async () => {
+    const name = newType.trim()
+    if (!name) return
+    if (allDutyTypes.some((t) => t.toLowerCase() === name.toLowerCase())) {
+      toast('That duty type already exists.', true)
+      return
+    }
+    try {
+      await addCustomDutyType(name)
+      setDutyType(name) // usable immediately in this session
+      setAddingType(false)
+      setNewType('')
+    } catch {
+      /* toasted */
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -197,12 +221,36 @@ export function DutyModal({
       <div className="form-grid">
         <label>
           Duty type
-          <select value={dutyType} onChange={(e) => setDutyType(e.target.value as (typeof DUTY_TYPES)[number])}>
-            {DUTY_TYPES.map((t) => (
+          <select
+            value={addingType ? '__add__' : dutyType}
+            onChange={(e) => {
+              if (e.target.value === '__add__') setAddingType(true)
+              else { setAddingType(false); setDutyType(e.target.value) }
+            }}
+          >
+            {allDutyTypes.map((t) => (
               <option key={t}>{t}</option>
             ))}
+            <option value="__add__">＋ Add new duty type…</option>
           </select>
         </label>
+        {addingType && (
+          <label className="span2">
+            New duty type name
+            <div style={{ display: 'flex', gap: 7 }}>
+              <input
+                autoFocus
+                value={newType}
+                placeholder="e.g. Flag Ceremony"
+                onChange={(e) => setNewType(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveNewType() } }}
+              />
+              <button type="button" className="button gold" style={{ marginTop: 5, whiteSpace: 'nowrap' }} onClick={() => void saveNewType()}>
+                Add
+              </button>
+            </div>
+          </label>
+        )}
         <label>
           Unit
           <select value={unitId} disabled={Boolean(scopeUnit)} onChange={(e) => setUnitId(e.target.value as UnitId)}>
@@ -252,6 +300,7 @@ export function UserModal({
   const [joinedDate, setJoinedDate] = useState(todayIso())
   const [role, setRole] = useState<Role>('boy_leader')
   const [status, setStatus] = useState<UserProfile['status']>('active')
+  const [document, setDocument] = useState<MemberDocument | undefined>(undefined)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -269,6 +318,7 @@ export function UserModal({
     setJoinedDate(existing?.joinedDate || todayIso())
     setRole(existing && existing.role !== 'pending' ? existing.role : 'boy_leader')
     setStatus(approveMode ? 'active' : existing?.status ?? 'active')
+    setDocument(existing?.document)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, existing?.id, approveMode])
 
@@ -277,6 +327,11 @@ export function UserModal({
     setError('')
     if (!email.trim() || !/.+@.+\..+/.test(email.trim())) return setError('A valid email address is required.')
     if (!fullName.trim()) return setError('Full name is required.')
+    if (!fatherName.trim()) return setError("Father's name is required.")
+    if (!cnic.trim()) return setError('CNIC number is required.')
+    if (!phone.trim()) return setError('Phone number is required.')
+    if (!address.trim()) return setError('Address is required.')
+    if (!joinedDate) return setError('Joining date is required.')
     const emailClash = data.users.some(
       (u) => u.id !== existing?.id && u.email.toLowerCase() === email.trim().toLowerCase(),
     )
@@ -299,6 +354,8 @@ export function UserModal({
           status,
           joinedDate,
           authProvider: existing?.authProvider ?? 'password',
+          isPrimary: existing?.isPrimary,
+          document,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
         },
         !isEdit,
@@ -367,8 +424,8 @@ export function UserModal({
           </select>
         </label>
         <label>
-          Joined organization on
-          <input type="date" value={joinedDate} max={todayIso()} onChange={(e) => setJoinedDate(e.target.value)} />
+          Joined organization on *
+          <input type="date" required value={joinedDate} max={todayIso()} onChange={(e) => setJoinedDate(e.target.value)} />
         </label>
 
         <div className="form-section">Personal details</div>
@@ -377,24 +434,28 @@ export function UserModal({
           <input required value={fullName} onChange={(e) => setFullName(e.target.value)} />
         </label>
         <label>
-          Father's name
-          <input value={fatherName} onChange={(e) => setFatherName(e.target.value)} />
+          Father's name *
+          <input required value={fatherName} onChange={(e) => setFatherName(e.target.value)} />
         </label>
         <label>
-          CNIC number
-          <input value={cnic} placeholder="e.g. 71501-1234567-1" onChange={(e) => setCnic(e.target.value)} />
+          CNIC number *
+          <input required value={cnic} placeholder="e.g. 71501-1234567-1" onChange={(e) => setCnic(e.target.value)} />
         </label>
         <label>
           Date of birth
           <input type="date" value={dob} max={todayIso()} onChange={(e) => setDob(e.target.value)} />
         </label>
         <label>
-          Phone
-          <input value={phone} placeholder="03XX-XXXXXXX" onChange={(e) => setPhone(e.target.value)} />
+          Phone *
+          <input required value={phone} placeholder="03XX-XXXXXXX" onChange={(e) => setPhone(e.target.value)} />
         </label>
         <label>
-          Address
-          <input value={address} onChange={(e) => setAddress(e.target.value)} />
+          Address *
+          <input required value={address} onChange={(e) => setAddress(e.target.value)} />
+        </label>
+        <label className="span2">
+          CNIC / supporting identity document
+          <DocumentDrop value={document} onChange={setDocument} onError={(m) => setError(m)} />
         </label>
       </div>
     </Modal>

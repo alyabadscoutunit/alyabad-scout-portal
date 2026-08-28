@@ -68,6 +68,28 @@ Super Admin → Settings → *Reset demo data* restores the seed.
 `npm run build` produces `dist/`. On Vercel: framework *Vite*, add the two `VITE_SUPABASE_*`
 environment variables. Add your production URL to Supabase Auth → URL configuration.
 
+## Role-permission matrix (v1.1)
+
+| Capability | Super Admin | Admin | Unit / Assistant Leaders |
+|---|---|---|---|
+| View & operate all three units | ✔ | ✔ | own unit only |
+| Members / groupings / attendance / ranks / badges / reports / cards / e-certificates / badge registration | ✔ | ✔ | own unit only |
+| Archive & restore records | ✔ | ✔ | own unit only |
+| Permanent delete | ✔ | ✖ | ✖ |
+| User Access & Settings, approvals, invitations | ✔ | ✖ | ✖ |
+| Reset operational data (danger zone) | primary Super Admin only | ✖ | ✖ |
+
+Assistant leaders have **identical** permissions to their matching primary leader.
+Enforced in `src/lib/constants.ts` (`can()`), in every page, and server-side by the RLS
+policies in `supabase/migrations/0002_enhancements.sql`. Run `npm test` for the RBAC,
+age-calculation, transfer-path, archive, and duty-logic verification suite.
+
+**Going live with v1.1:** run `supabase/migrations/0002_enhancements.sql` in the Supabase
+SQL editor (after 0001). It is additive — adds the Admin role, archive columns, member
+email, officer documents, grouping/transfer history, certificates, custom duty types,
+updated RLS, and the protected `reset_operational_data()` RPC (primary Super Admin +
+typed confirmation, verified server-side).
+
 ## Feature map (BRD traceability)
 
 - **Auth (FR-A1–A6)** — email/password sign-in, self-service sign-up with Supabase email

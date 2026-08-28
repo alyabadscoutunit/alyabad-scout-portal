@@ -4,7 +4,9 @@ import { can } from './lib/constants'
 import { ActivityLogPage } from './pages/ActivityLog'
 import { AttendancePage } from './pages/Attendance'
 import { LoginPage, PendingPage } from './pages/Auth'
+import { BadgeRegistrationPage } from './pages/BadgeRegistration'
 import { CardsPage } from './pages/Cards'
+import { CertificatesPage } from './pages/Certificates'
 import { GroupingsPage } from './pages/Groupings'
 import { MemberProfilePage } from './pages/MemberProfile'
 import { MembersPage } from './pages/Members'
@@ -41,7 +43,10 @@ function Router() {
 
   if (user.role === 'pending' || user.status === 'pending') return <PendingPage />
 
-  const isAdmin = can(user.role, 'view_all_units')
+  // Settings is gated on user management — Super Admin ONLY. The new Admin
+  // role has org-wide operational access but must never reach this route,
+  // even via a manually entered URL (spec §1).
+  const canManageUsers = can(user.role, 'manage_users')
 
   const page = (() => {
     switch (route.page) {
@@ -59,10 +64,14 @@ function Router() {
         return <ReportsPage />
       case 'cards':
         return <CardsPage />
+      case 'certificates':
+        return <CertificatesPage />
+      case 'badge-registration':
+        return <BadgeRegistrationPage />
       case 'activity':
         return <ActivityLogPage />
       case 'settings':
-        return isAdmin ? <SettingsPage /> : <OverviewPage />
+        return canManageUsers ? <SettingsPage /> : <OverviewPage />
       default:
         return <OverviewPage />
     }

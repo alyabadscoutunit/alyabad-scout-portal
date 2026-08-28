@@ -6,11 +6,16 @@ export interface Scoped {
   attendance: AttendanceRecord[]
 }
 
-/** Slice data down to a unit (null = organization-wide). */
+export const isArchived = (m: { archivedAt?: string | null }): boolean => Boolean(m.archivedAt)
+
+/**
+ * Slice data down to a unit (null = organization-wide).
+ * Archived members are excluded — they never appear in active lists, KPIs,
+ * attendance selection, standard reports or card generation (spec §2).
+ */
 export function scopeData(data: PortalData, unitId: UnitId | null): Scoped {
-  if (!unitId) return { members: data.members, sessions: data.sessions, attendance: data.attendance }
-  const members = data.members.filter((m) => m.unitId === unitId)
-  const sessions = data.sessions.filter((s) => s.unitId === unitId)
+  const members = data.members.filter((m) => !isArchived(m) && (!unitId || m.unitId === unitId))
+  const sessions = unitId ? data.sessions.filter((s) => s.unitId === unitId) : data.sessions
   const ids = new Set(sessions.map((s) => s.id))
   return { members, sessions, attendance: data.attendance.filter((a) => ids.has(a.sessionId)) }
 }
@@ -44,11 +49,17 @@ export function monthlyTrend(scoped: Scoped, n = 8): MonthPoint[] {
   return points
 }
 
+/** Strictly-future sessions only — today's duties are not "upcoming" (spec §14). */
 export function upcomingSessions(sessions: DutySession[]): DutySession[] {
   const today = new Date().toISOString().slice(0, 10)
   return sessions
-    .filter((s) => s.status === 'Upcoming' || s.date >= today)
+    .filter((s) => s.date > today && s.status !== 'Submitted')
     .sort((a, b) => a.date.localeCompare(b.date))
+}
+
+export function todaySessions(sessions: DutySession[]): DutySession[] {
+  const today = new Date().toISOString().slice(0, 10)
+  return sessions.filter((s) => s.date === today)
 }
 
 /** Per-member attendance percentage map for a scope. */

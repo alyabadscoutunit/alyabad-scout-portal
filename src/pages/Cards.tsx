@@ -16,6 +16,7 @@ export function CardsPage() {
   const members = useMemo(() => {
     const q = query.trim().toLowerCase()
     return data.members
+      .filter((m) => !m.archivedAt)
       .filter((m) => !scopeUnit || m.unitId === scopeUnit)
       .filter((m) => unitFilter === 'all' || m.unitId === unitFilter)
       .filter((m) => m.status === 'Active')
@@ -123,7 +124,7 @@ export function CardsPage() {
               title={isSel ? 'Selected for print — click to unselect' : 'Click to select for print'}
             >
               <header>
-                <span>ALYABAD SCOUT GROUP</span>
+                <span>ISMAILI ALYABAD SCOUT GROUP</span>
                 <b>{isSel ? '✓ Selected' : 'Member card'}</b>
               </header>
               <div className="card-person">
@@ -132,6 +133,7 @@ export function CardsPage() {
                 </div>
                 <div>
                   <h3>{m.fullName}</h3>
+                  <p>S/O {m.fatherName || '—'}</p>
                   <p>
                     {m.grId} · {currentRank(m)}
                   </p>

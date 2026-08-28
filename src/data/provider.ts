@@ -2,12 +2,17 @@ import type {
   ActivityEntry,
   AttendanceRecord,
   BadgeAward,
+  CertificateEvent,
+  CertificateRecord,
   CustomBadge,
+  CustomDutyType,
   DutySession,
   Grouping,
+  GroupingChange,
   Member,
   PortalData,
   RankEntry,
+  TransferRecord,
   UserProfile,
 } from '../lib/types'
 
@@ -37,11 +42,26 @@ export interface DataProvider {
 
   addRankEntry(memberId: string, entry: RankEntry): Promise<void>
   addBadges(memberId: string, awards: BadgeAward[]): Promise<void>
+  addGroupingChange(memberId: string, change: GroupingChange): Promise<void>
+  addTransfer(memberId: string, transfer: TransferRecord): Promise<void>
 
   saveUser(u: UserProfile, isNew: boolean): Promise<void>
   deleteUser(id: string): Promise<void>
 
   addCustomBadge(b: CustomBadge): Promise<void>
+  addCustomDutyType(t: CustomDutyType): Promise<void>
+
+  saveCertEvent(e: CertificateEvent, isNew: boolean): Promise<void>
+  deleteCertEvent(id: string): Promise<void>
+  addCertRecords(records: CertificateRecord[]): Promise<void>
+
+  /**
+   * Protected Super Admin reset (spec §3). Deletes operational data but
+   * preserves schema, config, and the primary Super Admin account.
+   * Enforced server-side in Supabase via a SECURITY DEFINER RPC that verifies
+   * the caller is the primary Super Admin and the confirmation phrase matches.
+   */
+  resetOperationalData(confirmationPhrase: string): Promise<void>
 
   logActivity(entry: ActivityEntry): Promise<void>
 }

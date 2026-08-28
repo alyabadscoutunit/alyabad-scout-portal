@@ -68,15 +68,15 @@ const rows: Row[] = [
 ]
 
 const BADGE_SEED: Record<string, [string, number][]> = {
-  'm-hamza': [['First Aid', 2026], ['Camping', 2025], ['Map Reading', 2025]],
-  'm-rida': [['Map Reading', 2026], ['Cooking', 2025]],
-  'm-hania': [['Nature Study', 2026], ['Artist', 2025]],
-  'm-ali': [['Community Service', 2026], ['Blood Donor', 2025], ['Leadership', 2025]],
+  'm-hamza': [['Ibtidai Tibbi Imdad', 2026], ['Camping', 2025], ['Khattati', 2025]],
+  'm-rida': [['Cycling', 2026], ['Khana Pakana', 2025]],
+  'm-hania': [['Mushahida', 2026], ['Musawwari', 2025]],
+  'm-ali': [['Emergency Response', 2026], ['Computer', 2025], ['Rover Instructor', 2025]],
   'm-yusuf': [['Camping', 2025]],
-  'm-maryam': [['Collector', 2026]],
-  'm-zain': [['Disaster Management', 2025]],
-  'm-imran': [['Citizenship', 2025]],
-  'm-esa': [['Rover Service', 2024], ['Civil Defence', 2025]],
+  'm-maryam': [['Cooking', 2026]],
+  'm-zain': [['Shehri Difa', 2025]],
+  'm-imran': [['Qaumi Shehriyat', 2025]],
+  'm-esa': [['Sadaqat', 2024], ['Tairaki', 2025]],
 }
 
 let grSeq: Record<string, number> = {}
@@ -94,7 +94,7 @@ function buildMembers(): Member[] {
     const rankHistory = ladder.slice(0, rankIdx + 1).map((rank, i) => {
       const d = new Date(since + 'T00:00:00Z')
       d.setMonth(d.getMonth() + i * 7)
-      return { id: `${id}-rank-${i}`, rank, date: d.toISOString().slice(0, 10) }
+      return { id: `${id}-rank-${i}`, rank, date: d.toISOString().slice(0, 10), unitId }
     })
     const badges = (BADGE_SEED[id] ?? []).map(([badge, year], i) => ({
       id: `${id}-badge-${i}`,
@@ -114,12 +114,15 @@ function buildMembers(): Member[] {
       phone: `03${Math.floor(100000000 + rnd() * 899999999)}`,
       guardianPhone: `03${Math.floor(100000000 + rnd() * 899999999)}`,
       address: pick(['Alyabad, Hunza', 'Karimabad, Hunza', 'Aliabad Bazaar, Hunza', 'Dorkhan, Aliabad']),
+      email: `${fullName.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`,
       unitId,
       groupingId,
       status,
       memberSince: since,
       rankHistory,
       badges,
+      groupingHistory: [],
+      transferHistory: [],
       createdAt: since + 'T09:00:00Z',
     }
   })
@@ -188,6 +191,12 @@ const users: UserProfile[] = [
     id: 'u-admin', email: 'admin@alyabad.org', fullName: 'Ahmed Khan', fatherName: 'Karim Khan',
     cnic: '71501-1234567-1', dob: '1988-03-14', phone: '03465551122', address: 'Alyabad, Hunza',
     role: 'super_admin', unitId: null, status: 'active', joinedDate: '2015-04-01',
+    authProvider: 'password', isPrimary: true, createdAt: '2025-01-01T08:00:00Z',
+  },
+  {
+    id: 'u-ops', email: 'ops@alyabad.org', fullName: 'Nadia Karim', fatherName: 'Karim Shah',
+    cnic: '71501-8765432-6', dob: '1990-07-02', phone: '03465556677', address: 'Karimabad, Hunza',
+    role: 'admin', unitId: null, status: 'active', joinedDate: '2017-05-20',
     authProvider: 'password', createdAt: '2025-01-01T08:00:00Z',
   },
   {
@@ -244,16 +253,20 @@ export function buildDemoData(): PortalData {
     activity: buildActivity(),
     users,
     customBadges: [],
+    customDutyTypes: [],
+    certEvents: [],
+    certRecords: [],
     grCounter: { ...grSeq, '2026': Math.max(grSeq['2026'] ?? 0, 61) },
   }
 }
 
 export const DEMO_ACCOUNTS = [
   { email: 'admin@alyabad.org', role: 'Super Admin' },
-  { email: 'shaista@alyabad.org', role: 'Shaheen Unit Leader' },
-  { email: 'ayesha@alyabad.org', role: 'Scout Unit Leader' },
-  { email: 'imran@alyabad.org', role: 'Rover Unit Leader' },
-  { email: 'kamran@alyabad.org', role: 'Assistant Scout Unit Leader' },
+  { email: 'ops@alyabad.org', role: 'Admin (all units, no user access)' },
+  { email: 'shaista@alyabad.org', role: 'Shaheen Scout Leader' },
+  { email: 'ayesha@alyabad.org', role: 'Scout Leader' },
+  { email: 'imran@alyabad.org', role: 'Rover Leader' },
+  { email: 'kamran@alyabad.org', role: 'Assistant Scout Leader' },
 ]
 
 export const DEMO_PASSWORD = 'scout123'

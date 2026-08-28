@@ -1,36 +1,43 @@
 import React, { useMemo, useState } from 'react'
 import { GroupModal } from '../components/SmallModals'
 import { ConfirmDialog, MiniAvatar, Modal } from '../components/ui'
-import { UNITS, unitById, unitName } from '../lib/constants'
+import { can, UNITS, unitById, unitName } from '../lib/constants'
 import type { Grouping, Member } from '../lib/types'
+import { todayIso, uid } from '../lib/util'
 import { useApp } from '../state/AppContext'
 
 export function GroupingsPage() {
-  const { data, scopeUnit, updateMember, deleteGrouping } = useApp()
+  const { user, data, scopeUnit, moveMemberGrouping, deleteGrouping, archiveGrouping, restoreGrouping } = useApp()
   const [unitFilter, setUnitFilter] = useState('all')
+  const [showArchived, setShowArchived] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Grouping | null>(null)
   const [deleting, setDeleting] = useState<Grouping | null>(null)
   const [moveOpen, setMoveOpen] = useState(false)
   const [moveMemberId, setMoveMemberId] = useState('')
   const [moveTargetId, setMoveTargetId] = useState('')
+  const [moveNote, setMoveNote] = useState('')
   const [moveBusy, setMoveBusy] = useState(false)
 
+  const isSuperAdmin = user ? can(user.role, 'delete_permanent') : false
   const isShaheenOnly = scopeUnit === 'shaheen'
+
   const list = useMemo(
     () =>
       data.groupings
+        .filter((g) => (showArchived ? Boolean(g.archivedAt) : !g.archivedAt))
         .filter((g) => (!scopeUnit || g.unitId === scopeUnit) && (unitFilter === 'all' || g.unitId === unitFilter))
         .sort((a, b) => a.unitId.localeCompare(b.unitId) || a.name.localeCompare(b.name)),
-    [data.groupings, scopeUnit, unitFilter],
+    [data.groupings, scopeUnit, unitFilter, showArchived],
   )
 
   const membersIn = (g: Grouping): Member[] =>
-    data.members.filter((m) => m.groupingId === g.id && m.status === 'Active')
+    data.members.filter((m) => !m.archivedAt && m.groupingId === g.id && m.status === 'Active')
 
   const movableMembers = useMemo(
     () =>
       data.members
+        .filter((m) => !m.archivedAt)
         .filter((m) => !scopeUnit || m.unitId === scopeUnit)
         .filter((m) => m.status === 'Active')
         .sort((a, b) => a.fullName.localeCompare(b.fullName)),
@@ -38,18 +45,24 @@ export function GroupingsPage() {
   )
   const moveMember = data.members.find((m) => m.id === moveMemberId)
   const moveTargets = moveMember
-    ? data.groupings.filter((g) => g.unitId === moveMember.unitId && g.id !== moveMember.groupingId)
+    ? data.groupings.filter((g) => !g.archivedAt && g.unitId === moveMember.unitId && g.id !== moveMember.groupingId)
     : []
 
   const doMove = async () => {
     if (!moveMember || !moveTargetId) return
     setMoveBusy(true)
     try {
-      const target = data.groupings.find((g) => g.id === moveTargetId)
-      await updateMember(
-        { ...moveMember, groupingId: moveTargetId },
-        `Moved to ${target?.name} ${unitById(moveMember.unitId)?.groupingLabel}`,
-      )
+      const from = data.groupings.find((g) => g.id === moveMember.groupingId)
+      const to = data.groupings.find((g) => g.id === moveTargetId)
+      await moveMemberGrouping(moveMember, moveTargetId, {
+        id: uid(),
+        fromGrouping: from?.name ?? '',
+        toGrouping: to?.name ?? '',
+        unitId: moveMember.unitId,
+        date: todayIso(),
+        actorName: user?.fullName ?? '',
+        note: moveNote.trim() || undefined,
+      })
       setMoveOpen(false)
     } catch {
       /* toasted */
@@ -71,6 +84,15 @@ export function GroupingsPage() {
         </button>
       </div>
 
+      <div className="view-tabs">
+        <button className={!showArchived ? 'active' : ''} onClick={() => setShowArchived(false)}>
+          Active
+        </button>
+        <button className={showArchived ? 'active' : ''} onClick={() => setShowArchived(true)}>
+          Archived ({data.groupings.filter((g) => g.archivedAt && (!scopeUnit || g.unitId === scopeUnit)).length})
+        </button>
+      </div>
+
       <div className="toolbar">
         <select
           className="filter"
@@ -85,14 +107,18 @@ export function GroupingsPage() {
         </select>
         <button
           className="button secondary"
-          onClick={() => { setMoveMemberId(movableMembers[0]?.id ?? ''); setMoveTargetId(''); setMoveOpen(true) }}
+          onClick={() => { setMoveMemberId(movableMembers[0]?.id ?? ''); setMoveTargetId(''); setMoveNote(''); setMoveOpen(true) }}
         >
           ⇅ Move members
         </button>
       </div>
 
       <div className="grid grouping-grid">
-        {list.length === 0 && <div className="card empty-state">No groupings yet — create the first one.</div>}
+        {list.length === 0 && (
+          <div className="card empty-state">
+            {showArchived ? 'No archived groupings.' : 'No groupings yet — create the first one.'}
+          </div>
+        )}
         {list.map((g) => {
           const unit = unitById(g.unitId)
           const leader = data.members.find((m) => m.id === g.leaderMemberId)
@@ -100,7 +126,7 @@ export function GroupingsPage() {
           return (
             <article className="card grouping" key={g.id}>
               <h3>{g.name} {unit?.groupingLabel}</h3>
-              <p>{unit?.name} · {unit?.groupingLabel}</p>
+              <p>{unit?.name}{g.archivedAt ? ' · Archived' : ''}</p>
               <div className="leader">
                 <MiniAvatar name={leader?.fullName ?? '—'} photo={leader?.photoDataUrl} size={25} />
                 <span>
@@ -112,8 +138,17 @@ export function GroupingsPage() {
               <footer>
                 <span>{count} active member{count === 1 ? '' : 's'}</span>
                 <span style={{ display: 'flex', gap: 10 }}>
-                  <button className="link-btn" onClick={() => { setEditing(g); setModalOpen(true) }}>Edit</button>
-                  <button className="link-btn" style={{ color: 'var(--danger)' }} onClick={() => setDeleting(g)}>Delete</button>
+                  {g.archivedAt ? (
+                    <button className="link-btn" onClick={() => void restoreGrouping(g)}>Restore</button>
+                  ) : (
+                    <>
+                      <button className="link-btn" onClick={() => { setEditing(g); setModalOpen(true) }}>Edit / rename</button>
+                      <button className="link-btn" onClick={() => void archiveGrouping(g)}>Archive</button>
+                    </>
+                  )}
+                  {isSuperAdmin && (
+                    <button className="link-btn" style={{ color: 'var(--danger)' }} onClick={() => setDeleting(g)}>Delete</button>
+                  )}
                 </span>
               </footer>
             </article>
@@ -127,7 +162,7 @@ export function GroupingsPage() {
         open={moveOpen}
         onClose={() => setMoveOpen(false)}
         title="Move a member"
-        subtitle="Members can move between groupings within the same unit."
+        subtitle="Moves stay within the same unit and are recorded in the member's grouping history."
         onSubmit={(e) => { e.preventDefault(); void doMove() }}
         footer={
           <>
@@ -158,16 +193,21 @@ export function GroupingsPage() {
               ))}
             </select>
           </label>
+          <label className="span2">
+            Reason / note (optional)
+            <input value={moveNote} placeholder="e.g. Balancing patrol sizes" onChange={(e) => setMoveNote(e.target.value)} />
+          </label>
         </div>
       </Modal>
 
       <ConfirmDialog
         open={Boolean(deleting)}
-        title="Delete grouping"
+        title="Delete grouping permanently"
         body={
           <>
-            Delete <b>{deleting?.name} {unitById(deleting?.unitId ?? 'boy')?.groupingLabel}</b>? Its{' '}
-            {deleting ? membersIn(deleting).length : 0} member(s) will become unassigned — their records are kept.
+            Permanently delete <b>{deleting?.name} {unitById(deleting?.unitId ?? 'boy')?.groupingLabel}</b>?
+            Its {deleting ? membersIn(deleting).length : 0} member(s) become unassigned — their records are
+            kept. Consider <b>archiving</b> instead. Only a Super Admin can do this.
           </>
         }
         onCancel={() => setDeleting(null)}

@@ -15,12 +15,17 @@ import type {
   ActivityKind,
   AttendanceRecord,
   BadgeAward,
+  CertificateEvent,
+  CertificateRecord,
   CustomBadge,
+  CustomDutyType,
   DutySession,
   Grouping,
+  GroupingChange,
   Member,
   PortalData,
   RankEntry,
+  TransferRecord,
   UnitId,
   UserProfile,
 } from '../lib/types'
@@ -37,6 +42,8 @@ export type PageId =
   | 'ranks'
   | 'reports'
   | 'cards'
+  | 'certificates'
+  | 'badge-registration'
   | 'activity'
   | 'settings'
 
@@ -50,7 +57,8 @@ function parseHash(): Route {
   const [seg, param] = h.split('/')
   if (seg === 'members' && param) return { page: 'member-profile', param }
   const pages: PageId[] = [
-    'overview', 'members', 'groupings', 'attendance', 'ranks', 'reports', 'cards', 'activity', 'settings',
+    'overview', 'members', 'groupings', 'attendance', 'ranks', 'reports', 'cards',
+    'certificates', 'badge-registration', 'activity', 'settings',
   ]
   return { page: pages.includes(seg as PageId) ? (seg as PageId) : 'overview' }
 }
@@ -96,12 +104,27 @@ interface AppState {
   saveUser: (u: UserProfile, isNew: boolean, detail?: string) => Promise<void>
   deleteUser: (u: UserProfile) => Promise<void>
   addCustomBadge: (unitId: UnitId, name: string) => Promise<void>
+  addCustomDutyType: (name: string) => Promise<void>
+
+  archiveMember: (m: Member, reason?: string) => Promise<void>
+  restoreMember: (m: Member) => Promise<void>
+  archiveGrouping: (g: Grouping) => Promise<void>
+  restoreGrouping: (g: Grouping) => Promise<void>
+  transferMember: (m: Member, transfer: TransferRecord, newGroupingId: string | null, newRank: string) => Promise<void>
+  moveMemberGrouping: (m: Member, toGroupingId: string | null, change: GroupingChange) => Promise<void>
+
+  saveCertEvent: (e: CertificateEvent, isNew: boolean) => Promise<void>
+  deleteCertEvent: (e: CertificateEvent) => Promise<void>
+  addCertRecords: (event: CertificateEvent, records: CertificateRecord[]) => Promise<void>
+
+  resetOperationalData: (confirmationPhrase: string) => Promise<void>
   resetDemo: () => Promise<void>
 }
 
 const emptyData: PortalData = {
   members: [], groupings: [], sessions: [], attendance: [],
-  activity: [], users: [], customBadges: [], grCounter: {},
+  activity: [], users: [], customBadges: [], customDutyTypes: [],
+  certEvents: [], certRecords: [], grCounter: {},
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -333,6 +356,91 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await dataProvider.deleteUser(u.id)
         await log('user', 'User removed', u.fullName || u.email, u.unitId, 'Portal account removed')
       }, 'User removed.'),
+
+    addCustomDutyType: (name) =>
+      run(async () => {
+        const t: CustomDutyType = { id: uid(), name, createdBy: user?.fullName ?? '', createdAt: new Date().toISOString() }
+        await dataProvider.addCustomDutyType(t)
+        await log('create', 'Duty type added', name, null, `Custom duty type “${name}” added to the organization list`)
+      }, `Duty type “${name}” added.`),
+
+    archiveMember: (m, reason) =>
+      run(async () => {
+        await dataProvider.updateMember({
+          ...m,
+          archivedAt: new Date().toISOString(),
+          archivedBy: user?.fullName ?? '',
+          archiveReason: reason || null,
+        })
+        await log('archive', 'Archived', `${m.fullName} · ${m.grId}`, m.unitId,
+          reason ? `Member archived — ${reason}` : 'Member archived')
+      }, `${m.fullName} archived. Restore anytime from the Archived filter.`),
+
+    restoreMember: (m) =>
+      run(async () => {
+        await dataProvider.updateMember({ ...m, archivedAt: null, archivedBy: null, archiveReason: null })
+        await log('restore', 'Restored', `${m.fullName} · ${m.grId}`, m.unitId, 'Member restored from archive')
+      }, `${m.fullName} restored to the active roster.`),
+
+    archiveGrouping: (g) =>
+      run(async () => {
+        await dataProvider.saveGrouping({ ...g, archivedAt: new Date().toISOString(), archivedBy: user?.fullName ?? '' }, false)
+        await log('archive', 'Archived', g.name, g.unitId, 'Grouping archived')
+      }, `Grouping “${g.name}” archived.`),
+
+    restoreGrouping: (g) =>
+      run(async () => {
+        await dataProvider.saveGrouping({ ...g, archivedAt: null, archivedBy: null }, false)
+        await log('restore', 'Restored', g.name, g.unitId, 'Grouping restored from archive')
+      }, `Grouping “${g.name}” restored.`),
+
+    transferMember: (m, transfer, newGroupingId, newRank) =>
+      run(async () => {
+        // One canonical identity: same member row moves unit; all history retained.
+        await dataProvider.updateMember({ ...m, unitId: transfer.toUnit, groupingId: newGroupingId, status: 'Active' })
+        await dataProvider.addTransfer(m.id, transfer)
+        await dataProvider.addRankEntry(m.id, {
+          id: uid(), rank: newRank, date: transfer.date, unitId: transfer.toUnit,
+          prevRank: transfer.fromRank, actorName: user?.fullName ?? '',
+          note: `Transferred from ${unitName(transfer.fromUnit)}`,
+        })
+        await log('transfer', 'Transferred',`${m.fullName} · ${m.grId}`, transfer.toUnit,
+          `Transferred from ${unitName(transfer.fromUnit)} to ${unitName(transfer.toUnit)} as ${newRank}`)
+      }, `${m.fullName} transferred to ${unitName(transfer.toUnit)}.`),
+
+    moveMemberGrouping: (m, toGroupingId, change) =>
+      run(async () => {
+        await dataProvider.updateMember({ ...m, groupingId: toGroupingId })
+        await dataProvider.addGroupingChange(m.id, change)
+        await log('edit', 'Grouping changed', `${m.fullName} · ${m.grId}`, m.unitId,
+          `Moved from ${change.fromGrouping || 'Unassigned'} to ${change.toGrouping || 'Unassigned'}`)
+      }, `${m.fullName} moved to ${change.toGrouping || 'Unassigned'}.`),
+
+    saveCertEvent: (e, isNew) =>
+      run(async () => {
+        await dataProvider.saveCertEvent(e, isNew)
+        await log('certificate', isNew ? 'Event created' : 'Event updated', e.name, e.unitId,
+          `Certificate event on ${e.date}`)
+      }, isNew ? `Event “${e.name}” created.` : `Event “${e.name}” updated.`),
+
+    deleteCertEvent: (e) =>
+      run(async () => {
+        await dataProvider.deleteCertEvent(e.id)
+        await log('delete', 'Event deleted', e.name, e.unitId, 'Certificate event and its generation history removed')
+      }, `Event “${e.name}” deleted.`),
+
+    addCertRecords: (event, records) =>
+      run(async () => {
+        await dataProvider.addCertRecords(records)
+        await log('certificate', 'Certificates generated', event.name, event.unitId,
+          `${records.length} certificate(s) generated for “${event.name}”`)
+      }, `${records.length} certificate(s) generated.`),
+
+    resetOperationalData: async (confirmationPhrase) => {
+      await dataProvider.resetOperationalData(confirmationPhrase)
+      await refresh()
+      toast('Operational data has been reset. The portal is ready for a fresh start.')
+    },
 
     addCustomBadge: (unitId, name) =>
       run(async () => {

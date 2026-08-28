@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { RankBadgeModal } from '../components/RankBadgeModal'
 import { Modal } from '../components/ui'
-import { BADGES, UNITS, unitById, unitName } from '../lib/constants'
+import { BADGE_CATALOG, UNITS, unitById, unitName } from '../lib/constants'
 import { currentRank, fmtDate } from '../lib/util'
 import { useApp } from '../state/AppContext'
 
@@ -14,6 +14,7 @@ export function RanksPage() {
   const members = useMemo(
     () =>
       data.members
+        .filter((m) => !m.archivedAt)
         .filter((m) => !scopeUnit || m.unitId === scopeUnit)
         .sort((a, b) => a.fullName.localeCompare(b.fullName)),
     [data.members, scopeUnit],
@@ -108,7 +109,7 @@ export function RanksPage() {
                   <div className="badge-mark">{marks[i % marks.length]}</div>
                   <b>{b.badge}</b>
                   <span>
-                    {b.member.fullName} · {b.year}
+                    {b.member.fullName} · {b.date ? b.date.slice(0, 10) : b.year}
                   </span>
                 </div>
               ))}
@@ -130,23 +131,40 @@ export function RanksPage() {
           const custom = data.customBadges.filter((b) => b.unitId === u.id)
           const holders = (name: string) =>
             members.filter((m) => m.unitId === u.id && m.badges.some((b) => b.badge === name)).length
+          const total = BADGE_CATALOG[u.id].reduce((acc, c) => acc + c.badges.length, 0) + custom.length
           return (
-            <div key={u.id} style={{ marginBottom: 18 }}>
+            <div key={u.id} style={{ marginBottom: 22 }}>
               <div className="form-section" style={{ marginBottom: 10 }}>
-                {u.icon} {u.name} — {BADGES[u.id].length + custom.length} badges
+                {u.icon} {u.name} — {total} badges
               </div>
-              <div className="chip-set">
-                {BADGES[u.id].map((b) => (
-                  <span className="chip" key={b} title={`${holders(b)} holder(s)`}>
-                    {b}{holders(b) > 0 ? ` · ${holders(b)}` : ''}
-                  </span>
-                ))}
-                {custom.map((b) => (
-                  <span className="chip" key={b.id} style={{ background: 'var(--blue-soft)', color: 'var(--blue)' }} title="Custom badge added in the portal">
-                    {b.name}{holders(b.name) > 0 ? ` · ${holders(b.name)}` : ''}
-                  </span>
-                ))}
-              </div>
+              {BADGE_CATALOG[u.id].map((cat) => (
+                <div key={cat.name} style={{ marginBottom: 12 }}>
+                  <small style={{ display: 'block', color: 'var(--muted)', fontSize: 10, fontWeight: 800, marginBottom: 6 }}>
+                    {cat.name}
+                  </small>
+                  <div className="chip-set">
+                    {cat.badges.map((b, bi) => (
+                      <span className="chip" key={`${cat.name}:${b}:${bi}`} title={`${holders(b)} holder(s)`}>
+                        {b}{holders(b) > 0 ? ` · ${holders(b)}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {custom.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <small style={{ display: 'block', color: 'var(--muted)', fontSize: 10, fontWeight: 800, marginBottom: 6 }}>
+                    Custom Badges (added in the portal)
+                  </small>
+                  <div className="chip-set">
+                    {custom.map((b) => (
+                      <span className="chip" key={b.id} style={{ background: 'var(--blue-soft)', color: 'var(--blue)' }}>
+                        {b.name}{holders(b.name) > 0 ? ` · ${holders(b.name)}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )
         })}

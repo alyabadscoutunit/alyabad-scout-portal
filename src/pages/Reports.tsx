@@ -3,7 +3,7 @@ import { UNITS, unitName } from '../lib/constants'
 import { exportReport, type ExportFormat, type ReportTable } from '../lib/exporters'
 import { attendancePct, memberPctMap, scopeData } from '../lib/stats'
 import type { UnitId } from '../lib/types'
-import { currentRank, fmtDate } from '../lib/util'
+import { currentRank, fmtDate, monthKeyOf, monthLabel, todayIso } from '../lib/util'
 import { useApp } from '../state/AppContext'
 
 type ReportKind = 'individual' | 'attendance' | 'rank' | 'badge' | 'unitwise' | 'stats'
@@ -20,7 +20,9 @@ const REPORT_TYPES: { id: ReportKind; icon: string; label: string; desc: string 
 export function ReportsPage() {
   const { user, data, scopeUnit, toast } = useApp()
   const [kind, setKind] = useState<ReportKind>('stats')
-  const [range, setRange] = useState<'term' | '30' | 'all'>('term')
+  const [range, setRange] = useState<'term' | '30' | 'all' | 'custom'>('term')
+  const [customStart, setCustomStart] = useState(`${new Date().getFullYear()}-01-01`)
+  const [customEnd, setCustomEnd] = useState(todayIso())
   const [unitFilter, setUnitFilter] = useState<'all' | UnitId>(scopeUnit ?? 'all')
   const [statusFilter, setStatusFilter] = useState('Active')
   const [memberId, setMemberId] = useState('')
@@ -32,8 +34,15 @@ export function ReportsPage() {
   const rangeStart = useMemo(() => {
     if (range === 'term') return `${new Date().getFullYear()}-01-01`
     if (range === '30') return new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)
+    if (range === 'custom') return customStart || '0000-00-00'
     return '0000-00-00'
-  }, [range])
+  }, [range, customStart])
+
+  const rangeEnd = useMemo(
+    () => (range === 'custom' ? customEnd || '9999-12-31' : '9999-12-31'),
+    [range, customEnd],
+  )
+  const inRange = (iso: string) => iso >= rangeStart && iso <= rangeEnd
 
   const filteredMembers = useMemo(
     () => scoped.members.filter((m) => statusFilter === 'all' || m.status === statusFilter),
@@ -45,7 +54,11 @@ export function ReportsPage() {
   const member = selectableMembers.find((m) => m.id === memberId) ?? selectableMembers[0] ?? null
 
   const scopeLabel = effUnit ? unitName(effUnit) : 'All units'
-  const rangeLabel = range === 'term' ? 'Current term' : range === '30' ? 'Last 30 days' : 'All time'
+  const rangeLabel =
+    range === 'term' ? 'Current term'
+    : range === '30' ? 'Last 30 days'
+    : range === 'custom' ? `${fmtDate(rangeStart)} — ${fmtDate(rangeEnd)}`
+    : 'All time'
 
   const buildReport = (): ReportTable | null => {
     const stamp = `${scopeLabel} · ${rangeLabel} · exported by ${user?.fullName} on ${fmtDate(new Date().toISOString().slice(0, 10))}`
@@ -55,8 +68,22 @@ export function ReportsPage() {
       case 'individual': {
         if (!member) return null
         const recs = data.attendance.filter(
-          (a) => a.memberId === member.id && (sessionsById.get(a.sessionId)?.date ?? '') >= rangeStart,
+          (a) => a.memberId === member.id && inRange(sessionsById.get(a.sessionId)?.date ?? ''),
         )
+        const byMonth = new Map<string, typeof recs>()
+        for (const r of recs) {
+          const key = monthKeyOf(sessionsById.get(r.sessionId)?.date ?? '')
+          byMonth.set(key, [...(byMonth.get(key) ?? []), r])
+        }
+        const monthRows: (string | number)[][] = [...byMonth.entries()]
+          .sort((a, b) => b[0].localeCompare(a[0]))
+          .map(([key, rs]) => {
+            const present = rs.filter((r) => r.status === 'Present' || r.status === 'Late').length
+            return [
+              `Attendance · ${monthLabel(key)}`,
+              `${present} present out of ${rs.length} duties (${Math.round((present / rs.length) * 100)}%)`,
+            ]
+          })
         return {
           title: `Member report — ${member.fullName}`,
           subtitle: `${member.grId} · ${stamp}`,
@@ -75,26 +102,40 @@ export function ReportsPage() {
             ['Rank history', member.rankHistory.map((r) => `${r.rank} (${fmtDate(r.date)})`).join('; ') || '—'],
             ['Badges', member.badges.map((b) => `${b.badge} (${b.year})`).join('; ') || '—'],
             ['Attendance in range', recs.length ? `${attendancePct(recs)}% of ${recs.length} sessions` : 'No records'],
+            ...monthRows,
           ],
         }
       }
       case 'attendance': {
         const sessions = scoped.sessions
-          .filter((s) => s.date >= rangeStart && s.status === 'Submitted')
+          .filter((s) => inRange(s.date) && s.status === 'Submitted')
           .sort((a, b) => b.date.localeCompare(a.date))
+        const rows: (string | number)[][] = []
+        const months = [...new Set(sessions.map((s) => monthKeyOf(s.date)))].sort((a, b) => b.localeCompare(a))
+        for (const key of months) {
+          const monthSessions = sessions.filter((s) => monthKeyOf(s.date) === key)
+          const monthRecs = data.attendance.filter((a) => monthSessions.some((s) => s.id === a.sessionId))
+          const count = (st: string) => monthRecs.filter((r) => r.status === st).length
+          rows.push([
+            `— ${monthLabel(key)} —`, `${monthSessions.length} duties`, '',
+            count('Present'), count('Late'), count('Leave'), count('Absent'),
+            monthRecs.length ? `${attendancePct(monthRecs)}%` : '—',
+          ])
+          for (const s of monthSessions) {
+            const recs = data.attendance.filter((a) => a.sessionId === s.id)
+            const c = (st: string) => recs.filter((r) => r.status === st).length
+            rows.push([
+              fmtDate(s.date), s.dutyType, unitName(s.unitId),
+              c('Present'), c('Late'), c('Leave'), c('Absent'),
+              recs.length ? `${attendancePct(recs)}%` : '—',
+            ])
+          }
+        }
         return {
           title: 'Attendance report',
-          subtitle: stamp,
-          columns: ['Date', 'Duty type', 'Unit', 'Present', 'Late', 'Leave', 'Absent', 'Attendance %'],
-          rows: sessions.map((s) => {
-            const recs = data.attendance.filter((a) => a.sessionId === s.id)
-            const count = (st: string) => recs.filter((r) => r.status === st).length
-            return [
-              fmtDate(s.date), s.dutyType, unitName(s.unitId),
-              count('Present'), count('Late'), count('Leave'), count('Absent'),
-              recs.length ? `${attendancePct(recs)}%` : '—',
-            ]
-          }),
+          subtitle: `Month-wise summary with per-duty detail · ${stamp}`,
+          columns: ['Date / Month', 'Duty type', 'Unit', 'Present', 'Late', 'Leave', 'Absent', 'Attendance %'],
+          rows,
         }
       }
       case 'rank':
@@ -113,7 +154,7 @@ export function ReportsPage() {
       case 'badge': {
         const awards = filteredMembers
           .flatMap((m) => m.badges.map((b) => ({ m, b })))
-          .filter(({ b }) => b.date >= rangeStart || range === 'all')
+          .filter(({ b }) => range === 'all' || inRange(b.date))
           .sort((a, b) => b.b.date.localeCompare(a.b.date))
         return {
           title: 'Badge history report',
@@ -160,7 +201,7 @@ export function ReportsPage() {
     }
   }
 
-  const preview = useMemo(buildReport, [kind, member, filteredMembers, scoped, rangeStart, data, effUnit])
+  const preview = useMemo(buildReport, [kind, member, filteredMembers, scoped, rangeStart, rangeEnd, data, effUnit])
 
   const doExport = () => {
     const report = buildReport()
@@ -223,8 +264,21 @@ export function ReportsPage() {
                 <option value="term">Current term</option>
                 <option value="30">Last 30 days</option>
                 <option value="all">All time</option>
+                <option value="custom">Custom range…</option>
               </select>
             </label>
+            {range === 'custom' && (
+              <>
+                <label>
+                  Start date
+                  <input type="date" value={customStart} max={customEnd} onChange={(e) => setCustomStart(e.target.value)} />
+                </label>
+                <label>
+                  End date
+                  <input type="date" value={customEnd} min={customStart} onChange={(e) => setCustomEnd(e.target.value)} />
+                </label>
+              </>
+            )}
             <label>
               Unit
               <select

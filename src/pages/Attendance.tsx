@@ -4,39 +4,56 @@ import { ConfirmDialog, MiniAvatar } from '../components/ui'
 import { unitById, unitName } from '../lib/constants'
 import type { AttendanceStatus, DutySession } from '../lib/types'
 import { ATTENDANCE_STATUSES } from '../lib/types'
-import { fmtDate } from '../lib/util'
+import { currentMonthKey, fmtDate, monthKeyOf, monthLabel, shiftMonth, todayIso } from '../lib/util'
 import { useApp } from '../state/AppContext'
+
+/** Live session badge: Today / Upcoming / Submitted / Draft / Missed (spec §14). */
+export function sessionBadge(s: DutySession, today: string): { label: string; cls: string } {
+  if (s.status === 'Submitted') return { label: 'Submitted', cls: 'active' }
+  if (s.date === today) return { label: 'Today', cls: 'rank' }
+  if (s.date > today) return { label: 'Upcoming', cls: 'inactive' }
+  return { label: s.status === 'Draft' ? 'Draft' : 'Past — unmarked', cls: 'danger' }
+}
 
 export function AttendancePage() {
   const { data, scopeUnit, saveAttendance, deleteSession } = useApp()
+  const [monthKey, setMonthKey] = useState(currentMonthKey())
   const [selectedId, setSelectedId] = useState('')
   const [marks, setMarks] = useState<Record<string, AttendanceStatus>>({})
   const [dutyOpen, setDutyOpen] = useState(false)
   const [editingSession, setEditingSession] = useState<DutySession | null>(null)
   const [deleting, setDeleting] = useState<DutySession | null>(null)
   const [busy, setBusy] = useState<false | 'draft' | 'submit'>(false)
+  const today = todayIso()
 
-  const sessions = useMemo(
-    () =>
-      data.sessions
-        .filter((s) => !scopeUnit || s.unitId === scopeUnit)
-        .sort((a, b) => b.date.localeCompare(a.date)),
+  const scopedSessions = useMemo(
+    () => data.sessions.filter((s) => !scopeUnit || s.unitId === scopeUnit),
     [data.sessions, scopeUnit],
   )
 
-  const selected = sessions.find((s) => s.id === selectedId) ?? sessions[0] ?? null
+  /** Sessions in the selected month only — no endless list (spec §14). */
+  const monthSessions = useMemo(
+    () =>
+      scopedSessions
+        .filter((s) => monthKeyOf(s.date) === monthKey)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [scopedSessions, monthKey],
+  )
+
+  const selected =
+    monthSessions.find((s) => s.id === selectedId) ?? monthSessions[0] ?? null
 
   const roster = useMemo(
     () =>
       selected
         ? data.members
+            .filter((m) => !m.archivedAt)
             .filter((m) => m.unitId === selected.unitId && m.status !== 'Left' && m.status !== 'Transferred')
             .sort((a, b) => a.fullName.localeCompare(b.fullName))
         : [],
     [data.members, selected],
   )
 
-  /* initialize draft marks whenever the selected session changes */
   useEffect(() => {
     if (!selected) return
     const existing: Record<string, AttendanceStatus> = {}
@@ -65,7 +82,7 @@ export function AttendancePage() {
     }
   }
 
-  const monthLabel = (d: string) => new Date(d + 'T00:00:00').toLocaleString('en', { month: 'short' })
+  const shortMonth = (d: string) => new Date(d + 'T00:00:00').toLocaleString('en', { month: 'short' })
 
   return (
     <section className="page active">
@@ -85,32 +102,55 @@ export function AttendancePage() {
           <div className="card-title">
             <div>
               <h3>Duty sessions</h3>
-              <small>{sessions.length} sessions · newest first</small>
+              <small>{monthSessions.length} session{monthSessions.length === 1 ? '' : 's'} this month</small>
             </div>
           </div>
-          {sessions.length === 0 && <div className="empty-state">No duty sessions yet.</div>}
-          {sessions.slice(0, 14).map((s) => (
-            <div
-              key={s.id}
-              className={`session-row clickable${selected?.id === s.id ? ' selected' : ''}`}
-              onClick={() => setSelectedId(s.id)}
-            >
-              <div className="session-date">
-                {s.date.slice(8, 10)}
-                <small>{monthLabel(s.date)}</small>
+          <div className="month-nav">
+            <button className="icon-btn" aria-label="Previous month" onClick={() => { setMonthKey((k) => shiftMonth(k, -1)); setSelectedId('') }}>
+              ‹
+            </button>
+            <b>{monthLabel(monthKey)}</b>
+            <button className="icon-btn" aria-label="Next month" onClick={() => { setMonthKey((k) => shiftMonth(k, 1)); setSelectedId('') }}>
+              ›
+            </button>
+            {monthKey !== currentMonthKey() && (
+              <button className="link-btn" onClick={() => { setMonthKey(currentMonthKey()); setSelectedId('') }}>
+                Today
+              </button>
+            )}
+          </div>
+          {monthSessions.length === 0 && (
+            <div className="empty-state">No duty sessions in {monthLabel(monthKey)}.</div>
+          )}
+          {monthSessions.map((s) => {
+            const badge = sessionBadge(s, today)
+            return (
+              <div
+                key={s.id}
+                className={`session-row clickable${selected?.id === s.id ? ' selected' : ''}`}
+                onClick={() => setSelectedId(s.id)}
+              >
+                <div className="session-date">
+                  {s.date.slice(8, 10)}
+                  <small>{shortMonth(s.date)}</small>
+                </div>
+                <div>
+                  <b>{s.dutyType}</b>
+                  <span>{unitName(s.unitId)} · {s.time}</span>
+                </div>
+                <span className={`tag ${badge.cls}`}>{badge.label}</span>
               </div>
-              <div>
-                <b>{s.dutyType}</b>
-                <span>{unitName(s.unitId)} · {s.time}</span>
-              </div>
-              <span className={`tag ${s.status === 'Submitted' ? 'active' : 'inactive'}`}>{s.status}</span>
-            </div>
-          ))}
+            )
+          })}
         </article>
 
         <article className="card attendance-sheet">
           {!selected ? (
-            <div className="empty-state">Create a duty session to start marking attendance.</div>
+            <div className="empty-state">
+              {monthSessions.length === 0
+                ? `Create a duty session or browse another month.`
+                : 'Select a duty session to mark attendance.'}
+            </div>
           ) : (
             <>
               <header>

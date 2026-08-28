@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { MemberModal } from '../components/MemberModal'
 import { DutyModal } from '../components/SmallModals'
 import { can, roleLabel, UNITS, unitName } from '../lib/constants'
-import { attendancePct, memberPctMap, monthlyTrend, scopeData, upcomingSessions } from '../lib/stats'
+import { attendancePct, monthlyTrend, scopeData, todaySessions, upcomingSessions } from '../lib/stats'
 import { fmtLongDate, greeting, timeAgo } from '../lib/util'
 import { useApp } from '../state/AppContext'
 
@@ -23,6 +23,7 @@ export function OverviewPage() {
   const thisMonth = trend[trend.length - 1]?.pct
   const delta = prevMonth != null && thisMonth != null ? Math.round((thisMonth - prevMonth) * 10) / 10 : null
   const upcoming = upcomingSessions(scoped.sessions)
+  const todays = todaySessions(scoped.sessions)
   const isAdmin = user ? can(user.role, 'view_all_units') : false
 
   const yearStart = `${new Date().getFullYear()}-01-01`
@@ -88,7 +89,13 @@ export function OverviewPage() {
         <article className="card kpi">
           <p>Upcoming Duties</p>
           <h2>{String(upcoming.length).padStart(2, '0')}</h2>
-          {upcoming[0] && <span className="delta">Next: {upcoming[0].dutyType}, {upcoming[0].date.slice(8, 10)} {new Date(upcoming[0].date + 'T00:00:00').toLocaleString('en', { month: 'short' })}</span>}
+          {todays.length > 0 ? (
+            <span className="delta">Today: {todays[0]!.dutyType} at {todays[0]!.time}</span>
+          ) : upcoming[0] ? (
+            <span className="delta">Next: {upcoming[0].dutyType}, {upcoming[0].date.slice(8, 10)} {new Date(upcoming[0].date + 'T00:00:00').toLocaleString('en', { month: 'short' })}</span>
+          ) : (
+            <span className="delta">No duties scheduled</span>
+          )}
         </article>
       </div>
 

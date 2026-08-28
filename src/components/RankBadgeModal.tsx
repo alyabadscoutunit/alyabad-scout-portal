@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { BADGES, RANKS, unitById } from '../lib/constants'
+import { BADGE_CATALOG, CUSTOM_BADGE_CATEGORY, RANKS, unitById } from '../lib/constants'
 import type { Member } from '../lib/types'
 import { currentRank, todayIso, uid } from '../lib/util'
 import { useApp } from '../state/AppContext'
@@ -8,13 +8,14 @@ import { Modal } from './ui'
 interface BadgeRow {
   key: string
   badge: string
-  year: number
+  date: string // full award date (spec §5)
 }
 
 /**
- * Update rank OR award badges (FR-R1/R2 + multi-badge requirement):
- * badge mode supports any number of dropdown rows added on the same screen,
- * plus adding a brand-new badge name into the unit's catalog on the fly.
+ * Update rank OR award badges:
+ *  - ranks are unit-specific ladders (spec §4) with provenance (actor, previous rank)
+ *  - badges come from the official categorized catalog + portal custom badges,
+ *    awarded with a full date, any number of rows at once
  */
 export function RankBadgeModal({
   open,
@@ -25,11 +26,12 @@ export function RankBadgeModal({
   onClose: () => void
   member?: Member | null
 }) {
-  const { data, scopeUnit, addRankEntry, addBadges, addCustomBadge, toast } = useApp()
+  const { user, data, scopeUnit, addRankEntry, addBadges, addCustomBadge } = useApp()
 
   const members = useMemo(
     () =>
       data.members
+        .filter((m) => !m.archivedAt)
         .filter((m) => !scopeUnit || m.unitId === scopeUnit)
         .sort((a, b) => a.fullName.localeCompare(b.fullName)),
     [data.members, scopeUnit],
@@ -46,7 +48,6 @@ export function RankBadgeModal({
   const [busy, setBusy] = useState(false)
 
   const member = members.find((m) => m.id === memberId) ?? null
-  const year = new Date().getFullYear()
 
   useEffect(() => {
     if (!open) return
@@ -58,27 +59,32 @@ export function RankBadgeModal({
     setNewBadge('')
     setError('')
     setBusy(false)
-    setRows([{ key: uid(), badge: '', year }])
+    setRows([{ key: uid(), badge: '', date: todayIso() }])
     setRank('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, presetMember?.id])
 
-  /** Unit-specific catalog: hardcoded list + custom badges added in the portal. */
+  /** Categorized catalog for the member's unit: official categories + custom. */
   const catalog = useMemo(() => {
     if (!member) return []
+    const cats = BADGE_CATALOG[member.unitId].map((c) => ({ ...c }))
     const custom = data.customBadges.filter((b) => b.unitId === member.unitId).map((b) => b.name)
-    return [...BADGES[member.unitId], ...custom]
+    if (custom.length) cats.push({ name: CUSTOM_BADGE_CATEGORY, badges: custom })
+    return cats
   }, [member, data.customBadges])
 
+  const categoryOf = (badgeName: string): string =>
+    catalog.find((c) => c.badges.includes(badgeName))?.name ?? ''
+
+  const flatCatalog = catalog.flatMap((c) => c.badges)
   const ranks = member ? RANKS[member.unitId] : []
   const memberCurrent = member ? currentRank(member) : '—'
 
   useEffect(() => {
-    // default the rank dropdown to the next step of the ladder
     if (!member) return
     const idx = ranks.indexOf(memberCurrent)
     setRank(ranks[Math.min(idx + 1, ranks.length - 1)] ?? ranks[0] ?? '')
-    setRows([{ key: uid(), badge: '', year }])
+    setRows([{ key: uid(), badge: '', date: todayIso() }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memberId, open])
 
@@ -86,14 +92,22 @@ export function RankBadgeModal({
     e.preventDefault()
     setError('')
     if (!member) return setError('Select a member first.')
-    if (!date) return setError('Effective date is required.')
 
     if (mode === 'rank') {
       if (!rank) return setError('Select a rank.')
+      if (!date) return setError('Effective date is required.')
       if (rank === memberCurrent) return setError(`${member.fullName} already holds the rank “${rank}”.`)
       setBusy(true)
       try {
-        await addRankEntry(member, { id: uid(), rank, date, note: note.trim() || undefined })
+        await addRankEntry(member, {
+          id: uid(),
+          rank,
+          date,
+          unitId: member.unitId,
+          prevRank: memberCurrent === '—' ? undefined : memberCurrent,
+          actorName: user?.fullName,
+          note: note.trim() || undefined,
+        })
         onClose()
       } catch {
         /* toasted */
@@ -103,6 +117,7 @@ export function RankBadgeModal({
     } else {
       const chosen = rows.filter((r) => r.badge)
       if (!chosen.length) return setError('Select at least one badge to award.')
+      if (chosen.some((r) => !r.date)) return setError('Every badge needs an award date.')
       const dupes = chosen.filter((r) => member.badges.some((b) => b.badge === r.badge))
       if (dupes.length)
         return setError(`${member.fullName} already holds: ${dupes.map((d) => d.badge).join(', ')}.`)
@@ -115,7 +130,13 @@ export function RankBadgeModal({
       try {
         await addBadges(
           member,
-          chosen.map((r) => ({ id: uid(), badge: r.badge, year: r.year, date })),
+          chosen.map((r) => ({
+            id: uid(),
+            badge: r.badge,
+            year: Number(r.date.slice(0, 4)),
+            date: r.date,
+            category: categoryOf(r.badge),
+          })),
         )
         onClose()
       } catch {
@@ -130,15 +151,14 @@ export function RankBadgeModal({
     const name = newBadge.trim()
     if (!member) return
     if (!name) return setError('Type the new badge name first.')
-    if (catalog.some((b) => b.toLowerCase() === name.toLowerCase()))
+    if (flatCatalog.some((b) => b.toLowerCase() === name.toLowerCase()))
       return setError(`“${name}” is already in the ${unitById(member.unitId)?.name} catalog.`)
     try {
       await addCustomBadge(member.unitId, name)
       setNewBadge('')
-      // put it straight into the first empty row
       setRows((prev) => {
         const i = prev.findIndex((r) => !r.badge)
-        if (i === -1) return [...prev, { key: uid(), badge: name, year }]
+        if (i === -1) return [...prev, { key: uid(), badge: name, date: todayIso() }]
         const next = [...prev]
         next[i] = { ...next[i]!, badge: name }
         return next
@@ -189,12 +209,10 @@ export function RankBadgeModal({
         {mode === 'rank' ? (
           <>
             <label>
-              New rank
+              New rank ({unitById(member?.unitId ?? 'boy')?.name} ladder)
               <select value={rank} onChange={(e) => setRank(e.target.value)}>
                 {ranks.map((r) => (
-                  <option key={r}>
-                    {r}
-                  </option>
+                  <option key={r}>{r}</option>
                 ))}
               </select>
             </label>
@@ -212,7 +230,8 @@ export function RankBadgeModal({
             </label>
             {member && (
               <small className="span2" style={{ color: 'var(--muted)', fontSize: 10 }}>
-                Current rank: <b>{memberCurrent}</b> — the latest entry always displays as the current rank.
+                Current rank: <b>{memberCurrent}</b> — the latest entry always displays as the current
+                rank. This update records the previous rank, date, and your name.
               </small>
             )}
           </>
@@ -220,7 +239,7 @@ export function RankBadgeModal({
           <>
             <div className="badge-rows">
               {rows.map((row, i) => (
-                <div className="badge-row" key={row.key}>
+                <div className="badge-row wide" key={row.key}>
                   <select
                     aria-label={`Badge ${i + 1}`}
                     value={row.badge}
@@ -229,20 +248,23 @@ export function RankBadgeModal({
                     }
                   >
                     <option value="">Select badge…</option>
-                    {catalog.map((b) => (
-                      <option key={b}>{b}</option>
+                    {catalog.map((c) => (
+                      <optgroup key={c.name} label={c.name}>
+                        {c.badges.map((b) => (
+                          <option key={`${c.name}:${b}`} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                   <input
-                    type="number"
-                    aria-label="Year of qualification"
-                    min={2000}
-                    max={year}
-                    value={row.year}
+                    type="date"
+                    aria-label="Award date"
+                    max={todayIso()}
+                    value={row.date}
                     onChange={(e) =>
-                      setRows((prev) =>
-                        prev.map((r) => (r.key === row.key ? { ...r, year: Number(e.target.value) } : r)),
-                      )
+                      setRows((prev) => prev.map((r) => (r.key === row.key ? { ...r, date: e.target.value } : r)))
                     }
                   />
                   <button
@@ -259,17 +281,13 @@ export function RankBadgeModal({
               <button
                 type="button"
                 className="add-row"
-                onClick={() => setRows((prev) => [...prev, { key: uid(), badge: '', year }])}
+                onClick={() => setRows((prev) => [...prev, { key: uid(), badge: '', date: todayIso() }])}
               >
                 ＋ Add another badge
               </button>
             </div>
-            <label>
-              Awarded date
-              <input type="date" value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} />
-            </label>
-            <label>
-              New badge for {member ? unitById(member.unitId)?.name : 'unit'} catalog
+            <label className="span2">
+              Add a new badge to the {member ? unitById(member.unitId)?.name : 'unit'} catalog
               <div style={{ display: 'flex', gap: 7 }}>
                 <input
                   value={newBadge}

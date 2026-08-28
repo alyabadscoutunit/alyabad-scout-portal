@@ -12,6 +12,8 @@ const NAV: { id: PageId; icon: string; label: string; adminOnly?: boolean }[] = 
   { id: 'ranks', icon: '✦', label: 'Ranks & Badges' },
   { id: 'reports', icon: '▤', label: 'Reports' },
   { id: 'cards', icon: '▣', label: 'Digital Cards' },
+  { id: 'certificates', icon: '✮', label: 'E-Certificates' },
+  { id: 'badge-registration', icon: '⚑', label: 'Badge Registration' },
   { id: 'activity', icon: '◷', label: 'Activity Log' },
   { id: 'settings', icon: '⚙', label: 'User Access & Settings', adminOnly: true },
 ]
@@ -25,6 +27,8 @@ const CRUMB: Record<PageId, string> = {
   ranks: 'Ranks & Badges',
   reports: 'Reports',
   cards: 'Digital Cards',
+  certificates: 'E-Certificates',
+  'badge-registration': 'Badge Registration',
   activity: 'Activity Log',
   settings: 'User Access & Settings',
 }
@@ -57,7 +61,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [notifOpen])
 
   const scopeLabel = scopeUnit ? unitName(scopeUnit) : 'All Scout Units'
-  const isAdmin = user ? can(user.role, 'view_all_units') : false
+  // Settings nav is shown only to roles that can manage users (Super Admin).
+  const isAdmin = user ? can(user.role, 'manage_users') : false
   const recent = data.activity.slice(0, 3)
 
   const searchHits = useMemo(() => {

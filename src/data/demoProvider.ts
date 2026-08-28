@@ -2,12 +2,17 @@ import type {
   ActivityEntry,
   AttendanceRecord,
   BadgeAward,
+  CertificateEvent,
+  CertificateRecord,
   CustomBadge,
+  CustomDutyType,
   DutySession,
   Grouping,
+  GroupingChange,
   Member,
   PortalData,
   RankEntry,
+  TransferRecord,
   UserProfile,
 } from '../lib/types'
 import { uid } from '../lib/util'
@@ -17,10 +22,24 @@ import type { AuthApi, DataProvider } from './provider'
 const DATA_KEY = 'alyabad-portal-data-v1'
 const SESSION_KEY = 'alyabad-portal-session-v1'
 
+/** Upgrade data written by earlier app versions in place. */
+function normalize(d: PortalData): PortalData {
+  d.customDutyTypes = d.customDutyTypes ?? []
+  d.certEvents = d.certEvents ?? []
+  d.certRecords = d.certRecords ?? []
+  d.customBadges = d.customBadges ?? []
+  for (const m of d.members) {
+    m.email = m.email ?? ''
+    m.groupingHistory = m.groupingHistory ?? []
+    m.transferHistory = m.transferHistory ?? []
+  }
+  return d
+}
+
 function readStore(): PortalData {
   try {
     const raw = localStorage.getItem(DATA_KEY)
-    if (raw) return JSON.parse(raw) as PortalData
+    if (raw) return normalize(JSON.parse(raw) as PortalData)
   } catch {
     /* corrupted store — reseed */
   }
@@ -157,6 +176,69 @@ export class DemoProvider implements DataProvider {
     mutate((d) => {
       d.customBadges.push(b)
     })
+  }
+
+  async addGroupingChange(memberId: string, change: GroupingChange): Promise<void> {
+    mutate((d) => {
+      const m = d.members.find((x) => x.id === memberId)
+      if (m) m.groupingHistory.push(change)
+    })
+  }
+
+  async addTransfer(memberId: string, transfer: TransferRecord): Promise<void> {
+    mutate((d) => {
+      const m = d.members.find((x) => x.id === memberId)
+      if (m) m.transferHistory.push(transfer)
+    })
+  }
+
+  async addCustomDutyType(t: CustomDutyType): Promise<void> {
+    mutate((d) => {
+      d.customDutyTypes.push(t)
+    })
+  }
+
+  async saveCertEvent(e: CertificateEvent, isNew: boolean): Promise<void> {
+    mutate((d) => {
+      if (isNew) d.certEvents.push(e)
+      else {
+        const i = d.certEvents.findIndex((x) => x.id === e.id)
+        if (i >= 0) d.certEvents[i] = e
+      }
+    })
+  }
+
+  async deleteCertEvent(id: string): Promise<void> {
+    mutate((d) => {
+      d.certEvents = d.certEvents.filter((e) => e.id !== id)
+      d.certRecords = d.certRecords.filter((r) => r.eventId !== id)
+    })
+  }
+
+  async addCertRecords(records: CertificateRecord[]): Promise<void> {
+    mutate((d) => {
+      d.certRecords.push(...records)
+    })
+  }
+
+  async resetOperationalData(confirmationPhrase: string): Promise<void> {
+    if (confirmationPhrase !== 'RESET ALL OPERATIONAL DATA') {
+      throw new Error('Confirmation phrase does not match. Nothing was deleted.')
+    }
+    const sessionId = localStorage.getItem(SESSION_KEY)
+    const d = readStore()
+    const me = d.users.find((u) => u.id === sessionId)
+    if (!me || me.role !== 'super_admin' || !me.isPrimary) {
+      throw new Error('Only the designated primary Super Admin can reset operational data.')
+    }
+    // Preserve the primary Super Admin account and the GR counter (GR IDs are
+    // never reused, even after a full reset). Everything operational goes.
+    const fresh: PortalData = {
+      members: [], groupings: [], sessions: [], attendance: [], activity: [],
+      users: [me], customBadges: [], customDutyTypes: [], certEvents: [], certRecords: [],
+      grCounter: d.grCounter,
+    }
+    writeStore(fresh)
   }
 
   async logActivity(entry: ActivityEntry): Promise<void> {

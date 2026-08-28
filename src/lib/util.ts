@@ -49,6 +49,48 @@ export function timeAgo(iso: string): string {
   return `${days}d ago`
 }
 
+/**
+ * Completed years of age on a reference date, using exact calendar logic
+ * (birthday-not-yet-reached subtracts one year). Never floating-point based.
+ */
+export function completedYearsOn(dob: string, asOf: string): number | null {
+  if (!dob || !asOf) return null
+  const b = new Date(dob + 'T00:00:00')
+  const r = new Date(asOf + 'T00:00:00')
+  if (isNaN(b.getTime()) || isNaN(r.getTime()) || r < b) return null
+  let years = r.getFullYear() - b.getFullYear()
+  const m = r.getMonth() - b.getMonth()
+  if (m < 0 || (m === 0 && r.getDate() < b.getDate())) years--
+  return years
+}
+
+/** Decimal age (e.g. 7.95) for display only — eligibility must use completedYearsOn. */
+export function decimalAgeOn(dob: string, asOf: string): number | null {
+  if (!dob || !asOf) return null
+  const b = new Date(dob + 'T00:00:00').getTime()
+  const r = new Date(asOf + 'T00:00:00').getTime()
+  if (isNaN(b) || isNaN(r) || r < b) return null
+  return Math.round(((r - b) / 3.15576e10) * 100) / 100
+}
+
+const MONTH_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December']
+
+/** 'YYYY-MM' key for an ISO date. */
+export const monthKeyOf = (iso: string): string => iso.slice(0, 7)
+
+export function monthLabel(key: string): string {
+  const [y, m] = key.split('-')
+  return `${MONTH_FULL[Number(m) - 1] ?? m} ${y}`
+}
+
+export function shiftMonth(key: string, delta: number): string {
+  const [y, m] = key.split('-').map(Number)
+  const d = new Date(y!, (m! - 1) + delta, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+export const currentMonthKey = (): string => new Date().toISOString().slice(0, 7)
+
 export function ageFromDob(dob: string): number | null {
   if (!dob) return null
   const b = new Date(dob)

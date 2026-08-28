@@ -6,7 +6,8 @@ import { fmtDateTime } from '../lib/util'
 import { useApp } from '../state/AppContext'
 
 const KIND_DOT: Record<ActivityKind, string> = {
-  create: '', edit: 'gold', delete: 'danger', attendance: '', rank: 'blue', badge: 'blue', auth: 'gold', user: 'blue',
+  create: '', edit: 'gold', delete: 'danger', archive: 'gold', restore: '', transfer: 'blue',
+  attendance: '', rank: 'blue', badge: 'blue', certificate: 'blue', auth: 'gold', user: 'blue', reset: 'danger',
 }
 
 export function ActivityLogPage() {
@@ -63,7 +64,11 @@ export function ActivityLogPage() {
           <option value="create">Created</option>
           <option value="edit">Edited</option>
           <option value="delete">Deleted</option>
+          <option value="archive">Archived</option>
+          <option value="restore">Restored</option>
+          <option value="transfer">Transfers</option>
           <option value="attendance">Attendance</option>
+          <option value="certificate">Certificates</option>
           <option value="rank">Rank updates</option>
           <option value="badge">Badge updates</option>
           <option value="user">User management</option>

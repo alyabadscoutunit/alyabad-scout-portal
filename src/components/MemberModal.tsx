@@ -11,6 +11,7 @@ interface Draft {
   fullName: string
   fatherName: string
   cnic: string
+  email: string
   dob: string
   gender: 'Male' | 'Female'
   bloodGroup: string
@@ -43,6 +44,7 @@ export function MemberModal({
     fullName: '',
     fatherName: '',
     cnic: '',
+    email: '',
     dob: '',
     gender: 'Male',
     bloodGroup: 'Unknown',
@@ -70,6 +72,7 @@ export function MemberModal({
         fullName: existing.fullName,
         fatherName: existing.fatherName,
         cnic: existing.cnic,
+        email: existing.email,
         dob: existing.dob,
         gender: existing.gender,
         bloodGroup: existing.bloodGroup,
@@ -104,9 +107,21 @@ export function MemberModal({
     if (!d.fullName.trim()) return setError('Full name is required.')
     if (!d.fatherName.trim()) return setError("Father's name is required.")
     if (!d.dob) return setError('Date of birth is required.')
+    if (!d.cnic.trim()) return setError('CNIC / B-Form number is required.')
+    if (!d.phone.trim()) return setError('Contact phone is required.')
+    if (!d.guardianPhone.trim()) return setError('Guardian phone is required.')
+    if (!d.address.trim()) return setError('Address is required.')
+    if (!d.email.trim() || !/.+@.+\..+/.test(d.email.trim()))
+      return setError('A valid email address is required.')
+    if (!d.document) return setError('The CNIC / B-Form document upload is mandatory.')
     if (!d.memberSince) return setError('The date they started as a member is required.')
     if (d.dob > todayIso()) return setError('Date of birth cannot be in the future.')
     if (d.memberSince < d.dob) return setError('Member-since date cannot be before the date of birth.')
+    const cnicClash = data.members.some(
+      (m) => m.id !== existing?.id && m.cnic.trim() !== '' &&
+        m.cnic.replace(/\D/g, '') === d.cnic.replace(/\D/g, ''),
+    )
+    if (cnicClash) return setError('Another member is already registered with this CNIC / B-Form number.')
 
     setBusy(true)
     try {
@@ -116,6 +131,7 @@ export function MemberModal({
           fullName: d.fullName.trim(),
           fatherName: d.fatherName.trim(),
           cnic: d.cnic.trim(),
+          email: d.email.trim(),
           dob: d.dob,
           gender: d.gender,
           bloodGroup: d.bloodGroup,
@@ -137,6 +153,7 @@ export function MemberModal({
           fullName: d.fullName.trim(),
           fatherName: d.fatherName.trim(),
           cnic: d.cnic.trim(),
+          email: d.email.trim(),
           dob: d.dob,
           gender: d.gender,
           bloodGroup: d.bloodGroup,
@@ -150,8 +167,10 @@ export function MemberModal({
           memberSince: d.memberSince,
           photoDataUrl: d.photoDataUrl,
           document: d.document,
+          groupingHistory: [],
+          transferHistory: [],
           rankHistory: d.initialRank
-            ? [{ id: uid(), rank: d.initialRank, date: d.memberSince }]
+            ? [{ id: uid(), rank: d.initialRank, date: d.memberSince, unitId: d.unitId }]
             : [],
           badges: [],
           createdAt: new Date().toISOString(),
@@ -212,8 +231,9 @@ export function MemberModal({
           />
         </label>
         <label>
-          CNIC / B-Form number
+          CNIC / B-Form number *
           <input
+            required
             value={d.cnic}
             placeholder="e.g. 71501-1234567-1"
             onChange={(e) => set('cnic', e.target.value)}
@@ -230,8 +250,8 @@ export function MemberModal({
           />
         </label>
         <label>
-          Gender
-          <select value={d.gender} onChange={(e) => set('gender', e.target.value as 'Male' | 'Female')}>
+          Gender *
+          <select required value={d.gender} onChange={(e) => set('gender', e.target.value as 'Male' | 'Female')}>
             <option>Male</option>
             <option>Female</option>
           </select>
@@ -245,24 +265,35 @@ export function MemberModal({
           </select>
         </label>
         <label>
-          Contact phone
-          <input value={d.phone} placeholder="03XX-XXXXXXX" onChange={(e) => set('phone', e.target.value)} />
+          Contact phone *
+          <input required value={d.phone} placeholder="03XX-XXXXXXX" onChange={(e) => set('phone', e.target.value)} />
         </label>
         <label>
-          Guardian phone
+          Guardian phone *
           <input
+            required
             value={d.guardianPhone}
             placeholder="03XX-XXXXXXX"
             onChange={(e) => set('guardianPhone', e.target.value)}
           />
         </label>
         <label>
-          School / institution
-          <input value={d.school} onChange={(e) => set('school', e.target.value)} />
+          Email address *
+          <input
+            type="email"
+            required
+            value={d.email}
+            placeholder="member@example.com"
+            onChange={(e) => set('email', e.target.value)}
+          />
         </label>
         <label>
-          Address
-          <input value={d.address} placeholder="e.g. Alyabad, Hunza" onChange={(e) => set('address', e.target.value)} />
+          Address *
+          <input required value={d.address} placeholder="e.g. Alyabad, Hunza" onChange={(e) => set('address', e.target.value)} />
+        </label>
+        <label>
+          School / institution
+          <input value={d.school} onChange={(e) => set('school', e.target.value)} />
         </label>
         <label className="span2">
           Member photo (PNG / JPEG)
@@ -274,7 +305,7 @@ export function MemberModal({
           />
         </label>
         <label className="span2">
-          CNIC / B-Form document
+          CNIC / B-Form document * (mandatory)
           <DocumentDrop
             value={d.document}
             onChange={(v) => set('document', v)}
@@ -284,7 +315,7 @@ export function MemberModal({
 
         <div className="form-section">Scout information</div>
         <label>
-          Unit
+          Unit *
           <select
             value={d.unitId}
             disabled={Boolean(scopeUnit)}
@@ -318,8 +349,8 @@ export function MemberModal({
         </label>
         {!isEdit && (
           <label>
-            Starting rank
-            <select value={d.initialRank} onChange={(e) => set('initialRank', e.target.value)}>
+            Starting rank *
+            <select required value={d.initialRank} onChange={(e) => set('initialRank', e.target.value)}>
               {RANKS[d.unitId].map((r) => (
                 <option key={r}>{r}</option>
               ))}
@@ -327,8 +358,8 @@ export function MemberModal({
           </label>
         )}
         <label>
-          Status
-          <select value={d.status} onChange={(e) => set('status', e.target.value as MemberStatus)}>
+          Status *
+          <select required value={d.status} onChange={(e) => set('status', e.target.value as MemberStatus)}>
             {MEMBER_STATUSES.map((s) => (
               <option key={s}>{s}</option>
             ))}
